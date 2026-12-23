@@ -1,0 +1,96 @@
+diff --git a/accel/kvm/kvm-all.c b/accel/kvm/kvm-all.c
+index 92af425..455c994 100644
+--- a/accel/kvm/kvm-all.c
++++ b/accel/kvm/kvm-all.c
+@@ -4142,6 +4142,19 @@ static void kvm_set_kvm_shadow_mem(Object *obj, Visitor *v,
+     s->kvm_shadow_mem = value;
+ }
+ 
++
++static bool kvm_get_hypercall_patching(Object *obj, Error **errp)
++{
++    KVMState *s = KVM_STATE(obj);
++    return s->hypercall_patching;
++}
++
++static void kvm_set_hypercall_patching(Object *obj, bool value, Error **errp)
++{
++    KVMState *s = KVM_STATE(obj);
++    s->hypercall_patching = value;
++}
++
+ static void kvm_set_kernel_irqchip(Object *obj, Visitor *v,
+                                    const char *name, void *opaque,
+                                    Error **errp)
+@@ -4318,6 +4331,10 @@ static void kvm_accel_class_init(ObjectClass *oc, const void *data)
+     object_class_property_set_description(oc, "kvm-shadow-mem",
+         "KVM shadow MMU size");
+ 
++    object_class_property_add_bool(oc, "hypercall-patching",
++                                   kvm_get_hypercall_patching,
++                                   kvm_set_hypercall_patching);
++
+     object_class_property_add(oc, "dirty-ring-size", "uint32",
+         kvm_get_dirty_ring_size, kvm_set_dirty_ring_size,
+         NULL, NULL);
+diff --git a/include/system/kvm_int.h b/include/system/kvm_int.h
+index 0876aac..0bbd8f3 100644
+--- a/include/system/kvm_int.h
++++ b/include/system/kvm_int.h
+@@ -165,6 +165,7 @@ struct KVMState
+     uint32_t xen_version;
+     uint32_t xen_caps;
+     uint16_t xen_gnttab_max_frames;
++    bool hypercall_patching;
+     uint16_t xen_evtchn_max_pirq;
+     char *device;
+     OnOffAuto honor_guest_pat;
+diff --git a/target/i386/kvm/kvm.c b/target/i386/kvm/kvm.c
+index 9e35288..b1599cd 100644
+--- a/target/i386/kvm/kvm.c
++++ b/target/i386/kvm/kvm.c
+@@ -3592,15 +3592,12 @@ int kvm_arch_init(MachineState *ms, KVMState *s)
+      * preferable.  As well, the bochs video driver bug which motivated making
+      * this a default-enabled quirk in KVM was fixed long ago.
+      */
++    int quirks_to_disable = 0;
++
+     if (s->honor_guest_pat != ON_OFF_AUTO_OFF) {
+         ret = kvm_check_extension(s, KVM_CAP_DISABLE_QUIRKS2);
+         if (ret & KVM_X86_QUIRK_IGNORE_GUEST_PAT) {
+-            ret = kvm_vm_enable_cap(s, KVM_CAP_DISABLE_QUIRKS2, 0,
+-                                    KVM_X86_QUIRK_IGNORE_GUEST_PAT);
+-            if (ret < 0) {
+-                error_report("failed to disable KVM_X86_QUIRK_IGNORE_GUEST_PAT");
+-                return ret;
+-            }
++            quirks_to_disable |= KVM_X86_QUIRK_IGNORE_GUEST_PAT;
+         } else {
+             if (s->honor_guest_pat == ON_OFF_AUTO_ON) {
+                 error_report("KVM does not support disabling ignore-guest-PAT quirk");
+@@ -3609,6 +3606,25 @@ int kvm_arch_init(MachineState *ms, KVMState *s)
+         }
+     }
+ 
++    /* === MANAGED VMCALL PATCH === */
++    /* If hypercall-patching=off (false), add the quirk to the disable mask */
++    if (!s->hypercall_patching) {
++        int supported_quirks = kvm_check_extension(s, KVM_CAP_DISABLE_QUIRKS2);
++        if (supported_quirks & KVM_X86_QUIRK_FIX_HYPERCALL_INSN) {
++            quirks_to_disable |= KVM_X86_QUIRK_FIX_HYPERCALL_INSN;
++            error_report("--- GENSHIN VMCALL PATCH: ADDED TO MASK VIA ARGUMENT ---");
++        }
++    }
++
++    if (quirks_to_disable != 0) {
++        ret = kvm_vm_enable_cap(s, KVM_CAP_DISABLE_QUIRKS2, 0, quirks_to_disable);
++        if (ret < 0) {
++            error_report("failed to disable KVM quirks: %s", strerror(-ret));
++            return ret;
++        }
++        error_report("Successfully disabled KVM quirks mask: %d", quirks_to_disable);
++    }
++
+     first = false;
+     return 0;
+ }

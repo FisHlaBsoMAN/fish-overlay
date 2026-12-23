@@ -6,54 +6,79 @@ EAPI=8
 # Generate using https://github.com/thesamesam/sam-gentoo-scripts/blob/main/niche/generate-qemu-docs
 # Set to 1 if prebuilt, 0 if not
 # (the construct below is to allow overriding from env for script)
-QEMU_DOCS_PREBUILT=${QEMU_DOCS_PREBUILT:-0}
+QEMU_DOCS_PREBUILT=${QEMU_DOCS_PREBUILT:-1}
 QEMU_DOCS_PREBUILT_DEV=sam
-QEMU_DOCS_VERSION=$(ver_cut 1-2).0
+#QEMU_DOCS_VERSION=$(ver_cut 1-2).0
+QEMU_DOCS_VERSION=11.1.2
 # Default to generating docs (inc. man pages) if no prebuilt; overridden later
 # bug #830088
 QEMU_DOC_USEFLAG="+doc"
 
-PYTHON_COMPAT=( python3_{12..14} )
+DISTUTILS_USE_PEP517=setuptools
+DISTUTILS_OPTIONAL=1
+PYTHON_COMPAT=( python3_{13..15} )
+# See bug #913084 for ensurepip
 PYTHON_REQ_USE="ensurepip(-),ncurses,readline"
 
-inherit eapi9-ver flag-o-matic linux-info toolchain-funcs python-r1 udev fcaps \
+inherit distutils-r1 eapi9-ver flag-o-matic linux-info toolchain-funcs udev fcaps \
 		readme.gentoo-r1 pax-utils xdg-utils
 
-MY_P="${PN}-${PV/_rc/-rc}"
-SRC_URI="https://download.qemu.org/${MY_P}.tar.xz"
+if [[ ${PV} == *9999* ]]; then
+	QEMU_DOCS_PREBUILT=0
 
-if [[ ${QEMU_DOCS_PREBUILT} == 1 ]] ; then
-	SRC_URI+=" !doc? ( https://dev.gentoo.org/~${QEMU_DOCS_PREBUILT_DEV}/distfiles/${CATEGORY}/${PN}/${PN}-${QEMU_DOCS_VERSION}-docs.tar.xz )"
+	EGIT_REPO_URI="https://gitlab.com/qemu-project/qemu.git/"
+	EGIT_SUBMODULES=()
+	inherit git-r3
+	declare -A SUBPROJECTS=(
+		[keycodemapdb]="f5772a62ec52591ff6870b7e8ef32482371f22c6"
+		[berkeley-softfloat-3]="b64af41c3276f97f0e181920400ee056b9c88037"
+		[berkeley-testfloat-3]="e7af9751d9f9fd3b47911f51a5cfd08af256a9ab"
+	)
+
+	for proj in "${!SUBPROJECTS[@]}"; do
+		c=${SUBPROJECTS[${proj}]}
+		SRC_URI+=" https://gitlab.com/qemu-project/${proj}/-/archive/${c}/${proj}-${c}.tar.bz2"
+	done
+else
+	inherit verify-sig
+	MY_P="${PN}-${PV/_rc/-rc}"
+	SRC_URI="
+		https://download.qemu.org/${MY_P}.tar.xz
+		verify-sig? ( https://download.qemu.org/${MY_P}.tar.xz.sig )
+	"
+
+	if [[ ${QEMU_DOCS_PREBUILT} == 1 ]] ; then
+		SRC_URI+=" !doc? ( https://dev.gentoo.org/~${QEMU_DOCS_PREBUILT_DEV}/distfiles/${CATEGORY}/${PN}/${PN}-${QEMU_DOCS_VERSION}-docs.tar.xz )"
+	fi
+
+	S="${WORKDIR}/${MY_P}"
+	[[ "${PV}" != *_rc* ]] && KEYWORDS="-alpha ~amd64 -arm ~arm64 -hppa -m68k -mips -ppc ~ppc64 -x86"
 fi
-
-S="${WORKDIR}/${MY_P}"
-
-# termios2 patches merged upstream in qemu 11
 
 DESCRIPTION="QEMU + Kernel-based Virtual Machine userland tools"
 HOMEPAGE="https://www.qemu.org https://www.linux-kvm.org"
 
 LICENSE="GPL-2 LGPL-2 BSD-2"
 SLOT="0"
-KEYWORDS="~amd64"
 
 [[ ${QEMU_DOCS_PREBUILT} == 1 ]] && QEMU_DOC_USEFLAG="doc"
 
 IUSE="accessibility +aio alsa bpf bzip2 capstone +curl debug ${QEMU_DOC_USEFLAG}
-	+fdt fuse glusterfs +gnutls gtk infiniband iscsi io-uring
-	jack jemalloc +jpeg keyutils
+	elfutils +fdt fuse +gnutls gtk infiniband iscsi io-uring
+	jack +jpeg keyutils +kvm-hypercall-quirks
 	lzo multipath
 	ncurses nfs nls numa opengl +oss pam passt +pin-upstream-blobs pipewire
 	plugins +png pulseaudio python rbd sasl +seccomp sdl sdl-image selinux
 	+slirp
 	smartcard snappy spice ssh static-user systemtap test udev usb
-	usbredir valgrind vde +vhost-net virgl virtfs +vnc vte wayland X xattr xdp xen
+	usbredir valgrind vde +vhost-net virgl virtfs +vitastor +vnc vte wayland X xattr xdp xen
 	zstd"
 
 COMMON_TARGETS="
 	aarch64
 	alpha
 	arm
+	hexagon
 	hppa
 	i386
 	loongarch64
@@ -87,7 +112,6 @@ IUSE_USER_TARGETS="
 	${COMMON_TARGETS}
 	aarch64_be
 	armeb
-	hexagon
 	microblazeel
 	mipsn32
 	mipsn32el
@@ -127,6 +151,8 @@ for smname in ${IUSE_SOFTMMU_TARGETS} ; do
 	REQUIRED_USE+=" qemu_softmmu_targets_${smname}? ( kernel_linux? ( seccomp ) )"
 done
 
+# TODO: python bindings have an optional unpackaged dependency 'pyfuse'
+
 # Dependencies required for qemu tools (qemu-nbd, qemu-img, qemu-io, ...)
 # and user/softmmu targets (qemu-*, qemu-system-*).
 #
@@ -138,7 +164,10 @@ done
 ALL_DEPEND="
 	dev-libs/glib:2[static-libs(+)]
 	virtual/zlib:=[static-libs(+)]
-	python? ( ${PYTHON_DEPS} )
+	python? (
+		${PYTHON_DEPS}
+		>=dev-python/qemu-qmp-0.0.5[${PYTHON_USEDEP}]
+	)
 	systemtap? ( dev-debug/systemtap )
 	xattr? ( sys-apps/attr[static-libs(+)] )
 "
@@ -157,22 +186,24 @@ SOFTMMU_TOOLS_DEPEND="
 	bzip2? ( app-arch/bzip2[static-libs(+)] )
 	capstone? ( dev-libs/capstone:=[static-libs(+)] )
 	curl? ( >=net-misc/curl-7.15.4[static-libs(+)] )
+	elfutils? ( dev-libs/elfutils[static-libs(+)] )
 	fdt? ( >=sys-apps/dtc-1.5.1[static-libs(+)] )
 	fuse? ( >=sys-fs/fuse-3.1:3=[static-libs(+)] )
-	glusterfs? ( >=sys-cluster/glusterfs-3.4.0[static-libs(+)] )
 	gnutls? (
+		dev-libs/gmp[static-libs(+)]
 		>=net-libs/gnutls-3.7.5:=[static-libs(+)]
+		>=dev-libs/nettle-3.7.3:=[gmp]
 		>=dev-libs/nettle-3.7.3:=[static-libs(+)]
 	)
 	gtk? (
 		x11-libs/gtk+:3[wayland?,X?]
+		x11-libs/libX11
 		vte? ( x11-libs/vte:2.91 )
 	)
 	infiniband? ( sys-cluster/rdma-core[static-libs(+)] )
 	iscsi? ( net-libs/libiscsi )
 	io-uring? ( sys-libs/liburing:=[static-libs(+)] )
 	jack? ( virtual/jack )
-	jemalloc? ( dev-libs/jemalloc )
 	jpeg? ( media-libs/libjpeg-turbo:=[static-libs(+)] )
 	kernel_linux? ( sys-libs/libcap-ng[static-libs(+)] )
 	keyutils? ( sys-apps/keyutils[static-libs(+)] )
@@ -200,6 +231,7 @@ SOFTMMU_TOOLS_DEPEND="
 	sdl? (
 		media-libs/libsdl2[video]
 		media-libs/libsdl2[static-libs(+)]
+		x11-libs/libX11
 	)
 	sdl-image? ( media-libs/sdl2-image[static-libs(+)] )
 	seccomp? ( >=sys-libs/libseccomp-2.1.0[static-libs(+)] )
@@ -207,7 +239,7 @@ SOFTMMU_TOOLS_DEPEND="
 	smartcard? ( >=app-emulation/libcacard-2.5.0[static-libs(+)] )
 	snappy? ( app-arch/snappy:= )
 	spice? (
-		>=app-emulation/spice-protocol-0.14.0
+		>=app-emulation/spice-protocol-0.14.5
 		>=app-emulation/spice-0.14.0[static-libs(+)]
 	)
 	ssh? ( >=net-libs/libssh-0.8.6[static-libs(+)] )
@@ -224,26 +256,35 @@ SOFTMMU_TOOLS_DEPEND="
 
 #
 # With USE=+pin-upstream-blobs we pin firmware versions to known good
-# version in order to minimize the frequency of disruptive changes.
+# version in order to  minimize the frequency of disruptive changes. This
+# avoids unnecessary frustration on user side because changing the firmware
+# version can break resume of hibernated guest, inhibit live migrations,
+# and might have other unwanted consequences. For now, let us try to
+# synchronize firmware blobs with the ones bundled in upstream qemu. Simply
+# check the upstream git repository for any changes, for example:
+#   https://github.com/qemu/qemu/tree/v10.0.2/roms for the 10.0.2 release.
 #
 # When changing pinned firmware versions
 #  - create a separate ebuild with revision -r50
 #  - update the FIRMWARE_ABI_VERSION to the current package version
 #
 
-FIRMWARE_ABI_VERSION="11.0.0_rc0"
-EDK2_OVMF_VERSION="202602"
+FIRMWARE_ABI_VERSION="10.0.2"
+EDK2_OVMF_VERSION="202408"
 SEABIOS_VERSION="1.16.3"
 
 X86_FIRMWARE_DEPEND="
 	pin-upstream-blobs? (
-		~sys-firmware/edk2-${EDK2_OVMF_VERSION}
+		=sys-firmware/edk2-bin-${EDK2_OVMF_VERSION}*[qemu_softmmu_targets_x86_64(+)]
 		~sys-firmware/ipxe-1.21.1_p20230601[binary,qemu]
 		~sys-firmware/seabios-bin-${SEABIOS_VERSION}
 		~sys-firmware/sgabios-0.1_pre10[binary]
 	)
 	!pin-upstream-blobs? (
-		>=sys-firmware/edk2-${EDK2_OVMF_VERSION}
+		|| (
+			>=sys-firmware/edk2-${EDK2_OVMF_VERSION}
+			>=sys-firmware/edk2-bin-${EDK2_OVMF_VERSION}[qemu_softmmu_targets_x86_64(+)]
+		)
 		sys-firmware/ipxe[qemu]
 		|| (
 			>=sys-firmware/seabios-${SEABIOS_VERSION}[seavgabios]
@@ -264,7 +305,6 @@ PPC_FIRMWARE_DEPEND="
 	)
 "
 
-# See bug #913084 for pip dep
 BDEPEND="
 	${PYTHON_DEPS}
 	dev-python/distlib[${PYTHON_USEDEP}]
@@ -274,16 +314,25 @@ BDEPEND="
 	app-alternatives/ninja
 	virtual/pkgconfig
 	doc? (
-		>=dev-python/sphinx-1.6.0[${PYTHON_USEDEP}]
-		dev-python/sphinx-rtd-theme[${PYTHON_USEDEP}]
+		>=dev-python/sphinx-7.2.7[${PYTHON_USEDEP}]
+		>=dev-python/sphinx-rtd-theme-1.2.2[${PYTHON_USEDEP}]
 	)
 	gtk? ( nls? ( sys-devel/gettext ) )
+	python? ( ${DISTUTILS_DEPS} )
 	test? (
 		app-alternatives/bc
 		dev-libs/glib[utils]
-		dev-python/pycotap[${PYTHON_USEDEP}]
+		>=dev-python/pycotap-1.1.0[${PYTHON_USEDEP}]
+		>=dev-python/qemu-qmp-0.0.5[${PYTHON_USEDEP}]
+		>=dev-python/setuptools-63.1.0[${PYTHON_USEDEP}]
+		>=dev-python/wheel-0.41.2[${PYTHON_USEDEP}]
 	)
 "
+if [[ ${PV} != 9999 ]]; then
+	# https://www.qemu.org/download/
+	BDEPEND+=" verify-sig? ( sec-keys/openpgp-keys-mdroth )"
+	VERIFY_SIG_OPENPGP_KEY_PATH=/usr/share/openpgp-keys/mdroth.asc
+fi
 CDEPEND="
 	${ALL_DEPEND//\[static-libs(+)]}
 	${SOFTMMU_TOOLS_DEPEND//\[static-libs(+)]}
@@ -291,6 +340,7 @@ CDEPEND="
 	qemu_softmmu_targets_x86_64? ( ${X86_FIRMWARE_DEPEND} )
 	qemu_softmmu_targets_ppc? ( ${PPC_FIRMWARE_DEPEND} )
 	qemu_softmmu_targets_ppc64? ( ${PPC_FIRMWARE_DEPEND} )
+	vitastor? ( sys-fs/vitastor )
 "
 DEPEND="
 	${CDEPEND}
@@ -313,7 +363,7 @@ PATCHES=(
 	"${FILESDIR}"/${PN}-9.2.0-capstone-include-path.patch
 	"${FILESDIR}"/${PN}-8.1.0-skip-tests.patch
 	"${FILESDIR}"/${PN}-8.1.0-find-sphinx.patch
-	"${FILESDIR}"/${PN}-11.0.0-optionrom-pass-Wl-no-error-rwx-segments.patch
+	"${FILESDIR}"/${PN}-10.2.2-optionrom-pass-Wl-no-error-rwx-segments.patch
 )
 
 QA_PREBUILT="
@@ -445,14 +495,41 @@ check_targets() {
 }
 
 src_unpack() {
-	default
+	if [[ ${PV} == 9999 ]] ; then
+		git-r3_src_unpack
+		for file in ${A}; do
+			unpack "${file}"
+		done
+		cd "${WORKDIR}" || die
+		for proj in "${!SUBPROJECTS[@]}"; do
+			mv "${proj}-${SUBPROJECTS[${proj}]}" "${S}/subprojects/${proj}" || die
+		done
+		cd "${S}" || die
+		meson subprojects packagefiles --apply || die
+	else
+		use verify-sig && verify-sig_verify_detached "${DISTDIR}"/${MY_P}.tar.xz{,.sig}
+		default
+	fi
 }
 
 src_prepare() {
 	check_targets IUSE_SOFTMMU_TARGETS softmmu
 	check_targets IUSE_USER_TARGETS linux-user
 
+	# fish-overlay: fixes controlled by separate USE flags
+	if use kvm-hypercall-quirks; then
+		PATCHES+=( "${FILESDIR}"/hypercall_quircs.patch )
+	fi
+	if use vitastor; then
+		PATCHES+=( "${FILESDIR}"/vitastor.patch )
+	fi
+
 	default
+
+	# fish-overlay: vitastor block driver source (block/vitastor.c)
+	if use vitastor; then
+		cp "${FILESDIR}"/qemu_driver.c "${S}"/block/vitastor.c || die "failed to install vitastor block driver"
+	fi
 
 	# Use correct toolchain to fix cross-compiling
 	tc-export AR AS LD NM OBJCOPY PKG_CONFIG RANLIB STRINGS
@@ -470,8 +547,11 @@ src_prepare() {
 		EOF
 	fi
 
-	# Verbose builds
-	MAKEOPTS+=" V=1"
+	if use python; then
+		pushd python >/dev/null || die
+		distutils-r1_src_prepare
+		popd >/dev/null || die
+	fi
 
 	# Remove bundled modules
 	rm -r roms/*/ || die
@@ -500,14 +580,26 @@ qemu_src_configure() {
 		--localstatedir=/var
 		--disable-bsd-user
 		--disable-containers # bug #732972
+		--container-command=false # bug #984747
 		--disable-guest-agent
 		--disable-strip
 		--disable-download
 		--python="${PYTHON}"
 
+		# bug #746752: TCG interpreter has a few limitations:
+		# - it does not support FPU
+		# - it's generally slower on non-self-modifying code
+		# It's advantage is support for host architectures
+		# where native codegeneration is not implemented.
+		# Gentoo has qemu keyworded only on targets with
+		# native code generation available. Avoid the interpreter.
 		--disable-tcg-interpreter
 
 		--disable-werror
+		# We support gnutls/nettle for crypto operations.  It is possible
+		# to use gcrypt when gnutls/nettle are disabled (but not when they
+		# are enabled), but it's not really worth the hassle.  Disable it
+		# all the time to avoid automatically detecting it. #568856
 		--disable-gcrypt
 		--cc="$(tc-getCC)"
 		--cxx="$(tc-getCXX)"
@@ -568,16 +660,15 @@ qemu_src_configure() {
 		$(conf_notuser capstone)
 		$(conf_notuser curl)
 		$(conf_tools doc docs)
+		$(conf_notuser elfutils libdw)
 		$(conf_notuser fdt)
 		$(conf_notuser fuse)
-		$(conf_notuser glusterfs)
 		$(conf_notuser gnutls)
 		$(conf_notuser gnutls nettle)
 		$(conf_notuser gtk)
 		$(conf_notuser infiniband rdma)
 		$(conf_notuser iscsi libiscsi)
 		$(conf_notuser io-uring linux-io-uring)
-		$(conf_malloc jemalloc)
 		$(conf_notuser jpeg vnc-jpeg)
 		$(conf_notuser kernel_linux kvm)
 		$(conf_notuser keyutils libkeyutils)
@@ -591,6 +682,10 @@ qemu_src_configure() {
 		$(conf_notuser passt)
 		$(conf_notuser png)
 		$(conf_notuser rbd)
+		# fish-overlay: vitastor block driver. The meson 'vitastor' option only
+		# exists when USE=vitastor (vitastor.patch applied), so pass nothing when
+		# the flag is off to avoid "unknown option" errors.
+		$(usex vitastor --enable-vitastor "")
 		$(conf_notuser sasl vnc-sasl)
 		$(conf_notuser sdl)
 		$(conf_softmmu sdl-image)
@@ -608,6 +703,7 @@ qemu_src_configure() {
 		$(conf_notuser virgl virglrenderer)
 		$(conf_softmmu virtfs)
 		$(conf_notuser vnc)
+		--disable-qemu-vnc # fails to build, otherwise automagically enabled for dbus+vnc+tools
 		$(conf_notuser vte)
 		$(conf_softmmu xdp af-xdp)
 		$(conf_notuser xen)
@@ -677,6 +773,9 @@ qemu_src_configure() {
 	# Add support for SystemTap
 	use systemtap && conf_opts+=( --enable-trace-backends="dtrace" )
 
+	# We always want to attempt to build with PIE support as it results
+	# in a more secure binary. But it doesn't work with static or if
+	# the current GCC doesn't have PIE support.
 	if [[ ${static_flag} != "none" ]] && use ${static_flag}; then
 		conf_opts+=( --static --disable-pie )
 	else
@@ -686,6 +785,8 @@ qemu_src_configure() {
 	# Meson will not use a cross-file unless cross_prefix is set.
 	tc-is-cross-compiler && conf_opts+=( --cross-prefix="${CHOST}-" )
 
+	# Plumb through equivalent of EXTRA_ECONF to allow experiments
+	# like bug #747928.
 	conf_opts+=( ${EXTRA_CONF_QEMU} )
 
 	echo "../configure ${conf_opts[*]}"
@@ -721,37 +822,47 @@ src_configure() {
 	[[ -n ${softmmu_targets} ]] && qemu_src_configure "softmmu"
 	[[ -n ${user_targets}    ]] && qemu_src_configure "user"
 	qemu_src_configure "tools"
+
+	if use python; then
+		pushd python >/dev/null || die
+		distutils-r1_src_configure
+		popd >/dev/null || die
+	fi
 }
 
 src_compile() {
 	if [[ -n ${user_targets} ]]; then
 		cd "${S}/user-build" || die
-		default
+		emake V=1
 	fi
 
 	if [[ -n ${softmmu_targets} ]]; then
 		cd "${S}/softmmu-build" || die
-		default
+		emake V=1
 	fi
 
 	cd "${S}/tools-build" || die
-	default
+	emake V=1
+
+	if use python; then
+		pushd python >/dev/null || die
+		distutils-r1_src_compile
+		popd >/dev/null || die
+	fi
 }
 
 src_test() {
 	if [[ -n ${softmmu_targets} ]]; then
 		cd "${S}/softmmu-build" || die
 		pax-mark m */qemu-system-* #515550
-		emake check
+		emake V=1 check
 	fi
 }
 
-qemu_python_install() {
-	python_domodule "${S}/python/qemu"
+python_install() {
+	distutils-r1_python_install
 
 	python_doscript "${S}/scripts/kvm/vmxcap"
-	python_doscript "${S}/scripts/qmp/qmp-shell"
-	python_doscript "${S}/scripts/qmp/qemu-ga-client"
 }
 
 # Generate binfmt support files.
@@ -831,10 +942,12 @@ src_install() {
 		if use kernel_linux; then
 			udev_newrules "${FILESDIR}"/65-kvm.rules-r2 65-kvm.rules
 		fi
+	fi
 
-		if use python; then
-			python_foreach_impl qemu_python_install
-		fi
+	if use python; then
+		pushd python >/dev/null || die
+		distutils-r1_src_install
+		popd >/dev/null || die
 	fi
 
 	cd "${S}/tools-build" || die
@@ -924,8 +1037,10 @@ pkg_postinst() {
 	if use pin-upstream-blobs && ver_replacing -lt ${FIRMWARE_ABI_VERSION}; then
 		ewarn "This version of qemu pins new versions of firmware blobs:"
 
-		if has_version 'sys-firmware/edk2'; then
-			ewarn "	$(best_version sys-firmware/edk2)"
+		if has_version 'sys-firmware/edk2-bin'; then
+			ewarn "	$(best_version sys-firmware/edk2-bin)"
+		else
+			ewarn " $(best_version sys-firmware/edk2)"
 		fi
 
 		if has_version 'sys-firmware/seabios-bin'; then
@@ -948,7 +1063,9 @@ pkg_info() {
 	echo "Using:"
 	echo "  $(best_version app-emulation/spice-protocol)"
 
-	if has_version 'sys-firmware/edk2'; then
+	if has_version 'sys-firmware/edk2-bin'; then
+		echo "  $(best_version sys-firmware/edk2-bin)"
+	else
 		echo "  $(best_version sys-firmware/edk2)"
 	fi
 
