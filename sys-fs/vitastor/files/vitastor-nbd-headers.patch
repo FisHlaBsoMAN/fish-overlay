@@ -1,0 +1,49 @@
+diff --git a/src/client/nbd_proxy.cpp b/src/client/nbd_proxy.cpp
+index 47f5a756..f6ade41a 100644
+--- a/src/client/nbd_proxy.cpp
++++ b/src/client/nbd_proxy.cpp
+@@ -24,6 +24,44 @@
+ #include "epoll_manager.h"
+ #include "str_util.h"
+ 
++#ifndef NBD_REQUEST_MAGIC
++struct nbd_request {
++    uint32_t magic;
++    uint32_t type;
++    char handle[8];
++    uint64_t from;
++    uint32_t len;
++} __attribute__((packed));
++
++struct nbd_reply {
++    uint32_t magic;
++    uint32_t error;
++    char handle[8];
++} __attribute__((packed));
++
++#define NBD_REQUEST_MAGIC 0x25609513
++#define NBD_REPLY_MAGIC 0x67446698
++#define NBD_CMD_READ 0
++#define NBD_CMD_WRITE 1
++#define NBD_CMD_DISC 2
++#define NBD_CMD_FLUSH 3
++#define NBD_CMD_TRIM 4
++
++#define NBD_SET_SOCK _IO( 0xab, 0 )
++#define NBD_SET_BLKSIZE _IO( 0xab, 1 )
++#define NBD_SET_SIZE _IO( 0xab, 2 )
++#define NBD_DO_IT _IO( 0xab, 3 )
++#define NBD_CLEAR_SOCK _IO( 0xab, 4 )
++#define NBD_CLEAR_QUE _IO( 0xab, 5 )
++#define NBD_DISCONNECT _IO( 0xab, 8 )
++#define NBD_SET_TIMEOUT _IO( 0xab, 9 )
++#define NBD_SET_FLAGS _IO( 0xab, 10 )
++
++#define NBD_FLAG_READ_ONLY  (1 << 1)
++#define NBD_FLAG_SEND_FLUSH (1 << 2)
++#endif
++
++
+ #ifdef HAVE_NBD_NETLINK_H
+ #include <netlink/attr.h>
+ #include <netlink/genl/ctrl.h>
