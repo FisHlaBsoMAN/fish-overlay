@@ -340,7 +340,7 @@ CDEPEND="
 	qemu_softmmu_targets_x86_64? ( ${X86_FIRMWARE_DEPEND} )
 	qemu_softmmu_targets_ppc? ( ${PPC_FIRMWARE_DEPEND} )
 	qemu_softmmu_targets_ppc64? ( ${PPC_FIRMWARE_DEPEND} )
-	vitastor? ( sys-fs/vitastor )
+	vitastor? ( =sys-fs/vitastor-3.2.3 )
 "
 DEPEND="
 	${CDEPEND}
